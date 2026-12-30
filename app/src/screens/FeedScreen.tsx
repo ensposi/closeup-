@@ -94,7 +94,7 @@ export default function FeedScreen() {
         ListHeaderComponent={header}
         contentContainerStyle={styles.list}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        ListEmptyComponent={!loading ? <Text style={styles.empty}>Aucun Moment ouvert dans cette catégorie.</Text> : null}
+        ListEmptyComponent={!loading ? <Text style={styles.empty}>Aucun Moment ouvert dans cette catégorie.</Text> : undefined}
         renderItem={({ item }) => {
           const isJoined = joined.has(item.id);
           return (
