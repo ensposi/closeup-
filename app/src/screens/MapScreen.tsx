@@ -24,7 +24,7 @@ export default function MapScreen() {
 
   return (
     <View style={styles.container}>
-      <MapView style={StyleSheet.absoluteFillObject} initialRegion={PARIS} showsUserLocation showsMyLocationButton>
+      <MapView style={StyleSheet.absoluteFill} initialRegion={PARIS} showsUserLocation showsMyLocationButton>
         {moments.map((moment) => (
           <Marker key={moment.id} coordinate={{ latitude: moment.latitude, longitude: moment.longitude }} title={moment.title} description="Moment CloseUp" />
         ))}
