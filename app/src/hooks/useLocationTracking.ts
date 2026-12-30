@@ -3,7 +3,7 @@ import * as Location from 'expo-location';
 
 export function useLocationTracking(enabled = true) {
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
-  const [permission, setPermission] = useState<Location.PermissionStatus>('undetermined');
+  const [permission, setPermission] = useState<Location.PermissionStatus>(Location.PermissionStatus.UNDETERMINED);
   useEffect(() => {
     if (!enabled) return;
     let subscription: Location.LocationSubscription | undefined;
