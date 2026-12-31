@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Alert, ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { recoveryClient, supabase } from '../lib/supabase';
+import { emailConfirmationRedirect, recoveryClient, supabase } from '../lib/supabase';
 
 type Mode = 'signup' | 'login' | 'recoveryEmail' | 'recoveryCode' | 'recoveryPassword';
 
@@ -121,13 +121,16 @@ export default function SignUpScreen() {
       } else {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim().toLowerCase(), password,
-          options: { data: { display_name: name.trim() } },
+          options: {
+            data: { display_name: name.trim() },
+            emailRedirectTo: emailConfirmationRedirect,
+          },
         });
         if (error) throw error;
         if (!data.user) throw new Error('Impossible de créer le compte.');
         if (!data.session) {
           changeMode('login');
-          Alert.alert('Compte créé', 'Vérifie ton email pour confirmer ton compte, puis connecte-toi.');
+          Alert.alert('Compte créé', 'Ouvre le lien reçu par e-mail pour confirmer ton compte et revenir dans CloseUp.');
         } else Alert.alert('Bienvenue sur CloseUp', 'Ton compte est prêt.');
       }
     } catch (error: any) {
