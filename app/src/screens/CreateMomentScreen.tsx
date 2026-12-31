@@ -66,7 +66,7 @@ export default function CreateMomentScreen() {
 
   useEffect(() => {
     const query = addressQuery.trim();
-    if (selectedAddress || saving) {
+    if (selectedAddress) {
       setSearching(false);
       return;
     }
@@ -79,7 +79,9 @@ export default function CreateMomentScreen() {
     let active = true;
     const controller = new AbortController();
     setSearching(true);
+    let requestTimeout: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(async () => {
+      requestTimeout = setTimeout(() => controller.abort(), 6000);
       try {
         const list = await searchAddresses(query, controller.signal);
         if (active) {
@@ -89,11 +91,12 @@ export default function CreateMomentScreen() {
       } catch {
         if (active) setAddressError('Suggestions indisponibles. Saisis l’adresse complète puis publie.');
       } finally {
+        if (requestTimeout) clearTimeout(requestTimeout);
         if (active) setSearching(false);
       }
     }, 350);
-    return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [addressQuery, selectedAddress, saving]);
+    return () => { active = false; clearTimeout(timer); if (requestTimeout) clearTimeout(requestTimeout); controller.abort(); };
+  }, [addressQuery, selectedAddress]);
 
   function selectAddress(address: Address) {
     Keyboard.dismiss();
@@ -104,7 +107,7 @@ export default function CreateMomentScreen() {
   }
 
   async function createMoment() {
-    if (!title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5 || saving) return;
+    if (!title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5 || saving || searching) return;
     Keyboard.dismiss();
     setSaving(true);
     try {
@@ -155,7 +158,7 @@ export default function CreateMomentScreen() {
     }
   }
 
-  const disabled = saving || !title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5;
+  const disabled = saving || searching || !title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
