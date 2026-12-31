@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from '../lib/supabase';
@@ -18,6 +18,7 @@ const categoryValue = (label: string) => CATEGORY_VALUES[label] ?? null;
 
 type Moment = {
   id: string;
+  creator_id: string;
   title: string;
   description: string | null;
   category: string;
@@ -33,12 +34,15 @@ export default function FeedScreen() {
   const navigation = useNavigation<any>();
   const [moments, setMoments] = useState<Moment[]>([]);
   const [joined, setJoined] = useState<Set<string>>(new Set());
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [filter, setFilter] = useState('Tous');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     const { data: { user } } = await supabase.auth.getUser();
+    setCurrentUserId(user?.id ?? null);
     const category = categoryValue(filter);
     let query = supabase.from('moments').select('*').in('status', ['open', 'full', 'started']).order('starts_at', { ascending: true });
     if (category) query = query.eq('category', category);
@@ -52,7 +56,7 @@ export default function FeedScreen() {
     setLoading(false);
   }, [filter]);
 
-  useEffect(() => { load(); }, [load]);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   useEffect(() => {
     const channel = supabase.channel('feed-moments')
@@ -65,18 +69,43 @@ export default function FeedScreen() {
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const join = async (id: string) => {
-    const { data, error } = await supabase.rpc('join_moment', { p_moment_id: id });
-    if (error) {
-      Alert.alert('Moment indisponible', error.message);
-      return;
+    setPendingId(id);
+    try {
+      const { data, error } = await supabase.rpc('join_moment', { p_moment_id: id });
+      if (error) throw error;
+      setJoined((old) => new Set(old).add(id));
+      if (typeof data?.room_id === 'string') {
+        navigation.navigate('ChatThread', { roomId: data.room_id });
+      } else {
+        navigation.navigate('Chat');
+      }
+      await load();
+    } catch (error: any) {
+      Alert.alert('Moment indisponible', error?.message ?? 'Une erreur est survenue.');
+    } finally {
+      setPendingId(null);
     }
-    setJoined((old) => new Set(old).add(id));
-    if (typeof data?.room_id === 'string') {
-      navigation.navigate('ChatThread', { roomId: data.room_id });
-    } else {
-      navigation.navigate('Chat');
+  };
+
+  const changeParticipation = async (id: string, action: 'leave_moment' | 'cancel_moment') => {
+    setPendingId(id);
+    try {
+      const { error } = await supabase.rpc(action, { p_moment_id: id });
+      if (error) throw error;
+      await load();
+    } catch (error: any) {
+      Alert.alert('Action impossible', error?.message ?? 'Une erreur est survenue.');
+    } finally {
+      setPendingId(null);
     }
-    await load();
+  };
+
+  const confirmAction = (moment: Moment, isHost: boolean) => {
+    const label = isHost ? 'Annuler le Moment' : 'Quitter le Moment';
+    Alert.alert(label, isHost ? 'Le Moment ne sera plus disponible. La conversation sera conservée.' : 'Tu ne feras plus partie du Moment ni de sa conversation.', [
+      { text: 'Retour', style: 'cancel' },
+      { text: label, style: 'destructive', onPress: () => { void changeParticipation(moment.id, isHost ? 'cancel_moment' : 'leave_moment'); } },
+    ]);
   };
 
   const header = useMemo(() => (
@@ -116,6 +145,8 @@ export default function FeedScreen() {
         ListEmptyComponent={!loading ? <Text style={styles.empty}>Aucun Moment ouvert dans cette catégorie.</Text> : undefined}
         renderItem={({ item }) => {
           const isJoined = joined.has(item.id);
+          const isHost = currentUserId === item.creator_id;
+          const disabled = !currentUserId || pendingId !== null || (!isHost && !isJoined && item.status !== 'open');
           return (
             <View style={styles.card}>
               <View style={styles.cardTop}>
@@ -127,8 +158,8 @@ export default function FeedScreen() {
               <Text style={styles.date}>{format(new Date(item.starts_at), "EEEE d MMMM • HH'h'", { locale: fr })}</Text>
               <View style={styles.cardBottom}>
                 <Text style={styles.meta}>Jusqu'à {item.max_participants} personnes</Text>
-                <Pressable disabled={isJoined || item.status !== 'open'} onPress={() => join(item.id)} style={[styles.join, (isJoined || item.status !== 'open') && styles.joinDisabled]}>
-                  <Text style={styles.joinText}>{isJoined ? '✓ Inscrit' : item.status === 'full' ? 'Complet' : 'Rejoindre'}</Text>
+                <Pressable disabled={disabled} onPress={() => isHost || isJoined ? confirmAction(item, isHost) : join(item.id)} style={[styles.join, (isHost || isJoined) && styles.actionSecondary, disabled && styles.joinDisabled]}>
+                  <Text style={styles.joinText}>{pendingId === item.id ? '…' : isHost ? 'Annuler' : isJoined ? 'Quitter' : item.status === 'full' ? 'Complet' : item.status === 'started' ? 'En cours' : 'Rejoindre'}</Text>
                 </Pressable>
               </View>
             </View>
@@ -163,6 +194,7 @@ const styles = StyleSheet.create({
   cardBottom: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16 },
   meta: { color: '#777', fontSize: 12 },
   join: { backgroundColor: '#111', borderRadius: 14, paddingHorizontal: 15, paddingVertical: 10 },
+  actionSecondary: { backgroundColor: '#7A4242' },
   joinDisabled: { backgroundColor: '#999' },
   joinText: { color: '#FFF', fontWeight: '800' },
   empty: { textAlign: 'center', color: '#777', paddingHorizontal: 40, paddingVertical: 40 },
