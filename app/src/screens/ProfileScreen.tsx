@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../lib/supabase';
+import { useAppStore } from '../store/useAppStore';
 
 type BlockedUser = { user_id: string; display_name: string };
 type Mode = 'local' | 'traveler';
@@ -17,6 +18,10 @@ export default function ProfileScreen() {
   const [blocked, setBlocked] = useState<BlockedUser[]>([]);
   const [blockError, setBlockError] = useState('');
   const [blocksLoading, setBlocksLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const setSession = useAppStore((s) => s.setSession);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -78,6 +83,32 @@ export default function ProfileScreen() {
     }
   }
 
+  async function deleteAccount() {
+    if (deleting || !deletePassword) return;
+    setDeleting(true);
+    try {
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user?.email) throw new Error('Reconnecte-toi avant de supprimer ton compte.');
+      const { data, error: loginError } = await supabase.auth.signInWithPassword({ email: user.email, password: deletePassword });
+      if (loginError || data.user?.id !== user.id) throw new Error('Mot de passe incorrect ou session invalide.');
+      const { error } = await supabase.rpc('delete_my_account');
+      if (error) throw error;
+      setDeletePassword('');
+      await supabase.auth.signOut({ scope: 'local' });
+      setSession(null);
+      Alert.alert('Compte supprimé', 'Ton compte a été définitivement supprimé.');
+    } catch (error: any) {
+      Alert.alert('Action impossible', error?.message ?? 'Une erreur est survenue.');
+    } finally { setDeleting(false); }
+  }
+
+  function confirmDelete() {
+    Alert.alert('Suppression définitive', 'Ton compte, ton profil, tes Moments et tes messages seront supprimés. Les signalements de sécurité peuvent être conservés. Cette action est irréversible.', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Supprimer mon compte', style: 'destructive', onPress: () => { void deleteAccount(); } },
+    ]);
+  }
+
   async function signOut() {
     const { error } = await supabase.auth.signOut();
     if (error) Alert.alert('Déconnexion impossible', error.message);
@@ -119,9 +150,26 @@ export default function ProfileScreen() {
           <Pressable onPress={() => unblock(user)}><Text style={styles.unblock}>Débloquer</Text></Pressable>
         </View>
       ))}
-      <Pressable disabled={saving} onPress={signOut} style={styles.signOut}>
+      <Pressable disabled={saving || deleting} onPress={signOut} style={styles.signOut}>
         <Text style={styles.signOutText}>Se déconnecter</Text>
       </Pressable>
+      <Text style={styles.label}>Compte</Text>
+      {deleteOpen ? (
+        <>
+          <Text style={styles.error}>Confirme ton mot de passe pour supprimer définitivement ton compte.</Text>
+          <TextInput value={deletePassword} onChangeText={setDeletePassword} editable={!deleting} placeholder="Mot de passe actuel" secureTextEntry autoCapitalize="none" style={[styles.input, { marginTop: 12 }]} />
+          <Pressable disabled={deleting || !deletePassword} onPress={confirmDelete} style={[styles.signOut, (deleting || !deletePassword) && styles.disabled]}>
+            {deleting ? <ActivityIndicator /> : <Text style={styles.signOutText}>Confirmer la suppression</Text>}
+          </Pressable>
+          <Pressable disabled={deleting} onPress={() => { setDeleteOpen(false); setDeletePassword(''); }} style={styles.signOut}>
+            <Text>Annuler</Text>
+          </Pressable>
+        </>
+      ) : (
+        <Pressable disabled={saving} onPress={() => setDeleteOpen(true)} style={styles.signOut}>
+          <Text style={styles.signOutText}>Supprimer mon compte</Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }
