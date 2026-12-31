@@ -115,6 +115,36 @@ export default function FeedScreen() {
     ]);
   };
 
+  const reportMoment = async (moment: Moment, reason: 'unsafe' | 'other') => {
+    const { error } = await supabase.rpc('report_moment', { p_moment_id: moment.id, p_reason: reason });
+    Alert.alert(error ? 'Signalement impossible' : 'Signalement enregistré', error?.message ?? 'Le signalement sera examiné par la modération.');
+  };
+
+  const blockHost = (moment: Moment) => {
+    Alert.alert('Bloquer cet utilisateur ?', 'Ses Moments et ses messages seront masqués. Les conversations de groupe communes peuvent rester.', [
+      { text: 'Retour', style: 'cancel' },
+      { text: 'Bloquer', style: 'destructive', onPress: async () => {
+        const { error } = await supabase.rpc('block_user', { p_user_id: moment.creator_id });
+        if (error) { Alert.alert('Blocage impossible', error.message); return; }
+        setMoments((old) => old.filter((m) => m.creator_id !== moment.creator_id));
+        await load();
+        Alert.alert('Utilisateur bloqué');
+      } },
+    ]);
+  };
+
+  const safetyMenu = (moment: Moment) => {
+    Alert.alert('Sécurité', 'Choisis une action.', [
+      { text: 'Signaler', onPress: () => Alert.alert('Pourquoi signaler ce Moment ?', '', [
+        { text: 'Danger ou contenu inapproprié', onPress: () => { void reportMoment(moment, 'unsafe'); } },
+        { text: 'Autre motif', onPress: () => { void reportMoment(moment, 'other'); } },
+        { text: 'Retour', style: 'cancel' },
+      ]) },
+      { text: 'Bloquer l’organisateur', style: 'destructive', onPress: () => blockHost(moment) },
+      { text: 'Retour', style: 'cancel' },
+    ]);
+  };
+
   const startEditing = (moment: Moment) => {
     setEditTitle(moment.title);
     setEditDescription(moment.description ?? '');
@@ -204,6 +234,11 @@ export default function FeedScreen() {
               {isHost && (item.status === 'open' || item.status === 'full') && new Date(item.starts_at).getTime() > Date.now() ? (
                 <Pressable disabled={pendingId !== null} onPress={() => startEditing(item)} style={styles.editButton}>
                   <Text style={styles.editButtonText}>Modifier le Moment</Text>
+                </Pressable>
+              ) : null}
+              {currentUserId && !isHost ? (
+                <Pressable onPress={() => safetyMenu(item)} style={styles.editButton}>
+                  <Text style={styles.editButtonText}>Signaler / bloquer</Text>
                 </Pressable>
               ) : null}
             </View>
