@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { RouteProp, useRoute } from '@react-navigation/native';
 import { supabase } from '../lib/supabase';
 
@@ -10,34 +10,76 @@ export default function ChatThreadScreen() {
   const { params } = useRoute<RouteProp<Params, 'ChatThread'>>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [body, setBody] = useState('');
-  const [typing, setTyping] = useState(false);
   const [sending, setSending] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const listRef = useRef<FlatList>(null);
+  const requestId = useRef(0);
+
+  const loadMessages = useCallback(async () => {
+    const id = ++requestId.current;
+    const { data, error } = await supabase.from('messages').select('*').eq('room_id', params.roomId).order('created_at', { ascending: true });
+    if (requestId.current !== id) return;
+    if (error) {
+      setMessages([]);
+      Alert.alert('Messages indisponibles', error.message);
+    } else {
+      setMessages((data as Message[]) ?? []);
+    }
+  }, [params.roomId]);
 
   useEffect(() => {
-    let channel: ReturnType<typeof supabase.channel>;
     let alive = true;
-    (async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!alive) return;
-      setUserId(user?.id ?? null);
-      const { data } = await supabase.from('messages').select('*').eq('room_id', params.roomId).order('created_at', { ascending: true });
-      if (alive) setMessages((data as Message[]) ?? []);
+    setMessages([]);
+    setUserId(null);
+    void supabase.auth.getUser().then(({ data: { user } }) => {
+      if (alive) setUserId(user?.id ?? null);
+    });
+    const channel = supabase.channel(`chat:${params.roomId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${params.roomId}` }, () => { void loadMessages(); })
+      .subscribe((status) => { if (status === 'SUBSCRIBED' && alive) void loadMessages(); });
+    void loadMessages();
+    return () => { alive = false; ++requestId.current; void supabase.removeChannel(channel); };
+  }, [params.roomId, loadMessages]);
 
-      channel = supabase.channel(`chat:${params.roomId}`, { config: { presence: { key: user?.id ?? 'anonymous' } } })
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${params.roomId}` }, (payload) => {
-          setMessages((current) => current.some((m) => m.id === payload.new.id) ? current : [...current, payload.new as Message]);
-        })
-        .on('broadcast', { event: 'typing' }, ({ payload }) => {
-          if (payload.userId !== user?.id) {
-            setTyping(Boolean(payload.typing));
-            if (payload.typing) setTimeout(() => setTyping(false), 1800);
-          }
-        })
-        .subscribe();
-    })();
-    return () => { alive = false; if (channel) supabase.removeChannel(channel); };
+  async function send() {
+    const text = body.trim();
+    if (!userId || !text || sending) return;
+    setSending(true);
+    try {
+      const { error } = await supabase.from('messages').insert({ room_id: params.roomId, sender_id: userId, body: text });
+      if (error) { Alert.alert('Envoi impossible', error.message); return; }
+      setBody('');
+      await loadMessages();
+    } finally { setSending(false); }
+  }
+
+  async function reportMessage(message: Message, reason: 'harassment' | 'other') {
+    const { error } = await supabase.rpc('report_message', { p_message_id: message.id, p_reason: reason });
+    Alert.alert(error ? 'Signalement impossible' : 'Signalement enregistré', error?.message ?? 'Le signalement sera examiné par la modération.');
+  }
+
+  function safetyMenu(message: Message) {
+    Alert.alert('Sécurité', 'Choisis une action.', [
+      { text: 'Signaler', onPress: () => Alert.alert('Pourquoi signaler ce message ?', '', [
+        { text: 'Harcèlement ou contenu inapproprié', onPress: () => { void reportMessage(message, 'harassment'); } },
+        { text: 'Autre motif', onPress: () => { void reportMessage(message, 'other'); } },
+        { text: 'Retour', style: 'cancel' },
+      ]) },
+      { text: 'Bloquer l’auteur', style: 'destructive', onPress: () => Alert.alert('Bloquer cet utilisateur ?', 'Ses messages et ses Moments seront masqués. Les conversations de groupe communes peuvent rester.', [
+        { text: 'Retour', style: 'cancel' },
+        { text: 'Bloquer', style: 'destructive', onPress: async () => {
+          const { error } = await supabase.rpc('block_user', { p_user_id: message.sender_id });
+          if (error) { Alert.alert('Blocage impossible', error.message); return; }
+          setMessages((old) => old.filter((m) => m.sender_id !== message.sender_id));
+          await loadMessages();
+          Alert.alert('Utilisateur bloqué');
+        } },
+      ]) },
+      { text: 'Retour', style: 'cancel' },
+    ]);
+  }
+
+  return () => { alive = false; if (channel) supabase.removeChannel(channel); };
   }, [params.roomId]);
 
   async function send() {
@@ -56,13 +98,13 @@ export default function ChatThreadScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
-      <View style={styles.header}><Text style={styles.title}>Discussion</Text><Text style={styles.live}>{typing ? 'quelqu’un écrit…' : 'Conversation du Moment'}</Text></View>
+      <View style={styles.header}><Text style={styles.title}>Discussion</Text><Text style={styles.live}>Conversation du Moment</Text></View>
       <FlatList ref={listRef} data={messages} keyExtractor={(item) => item.id} contentContainerStyle={styles.messages} onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })} renderItem={({ item }) => {
         const mine = item.sender_id === userId;
-        return <View style={[styles.message, mine ? styles.mine : styles.theirs]}><Text style={mine ? styles.mineText : styles.theirText}>{item.body}</Text></View>;
+        return <View style={[styles.message, mine ? styles.mine : styles.theirs]}><Text style={mine ? styles.mineText : styles.theirText}>{item.body}</Text>{userId && !mine ? <Pressable onPress={() => safetyMenu(item)} accessibilityLabel="Signaler le message ou bloquer son auteur"><Text style={styles.safety}>Signaler / bloquer</Text></Pressable> : null}</View>;
       }} ListEmptyComponent={<Text style={styles.empty}>Commencez la conversation.</Text>} />
       <View style={styles.composer}>
-        <TextInput value={body} onChangeText={onChangeText} placeholder="Écrire un message…" style={styles.input} multiline maxLength={500} />
+        <TextInput value={body} onChangeText={setBody} placeholder="Écrire un message…" style={styles.input} multiline maxLength={500} />
         <Pressable onPress={send} disabled={!body.trim() || sending} style={[styles.send, (!body.trim() || sending) && styles.disabled]}>{sending ? <ActivityIndicator color="#FFF" /> : <Text style={styles.sendText}>↑</Text>}</Pressable>
       </View>
     </KeyboardAvoidingView>
@@ -80,6 +122,7 @@ const styles = StyleSheet.create({
   theirs: { alignSelf: 'flex-start', backgroundColor: '#FFF', borderBottomLeftRadius: 5 },
   mineText: { color: '#FFF', fontSize: 15 },
   theirText: { color: '#111', fontSize: 15 },
+  safety: { color: '#666', fontSize: 12, marginTop: 8, paddingVertical: 4 },
   empty: { alignSelf: 'center', color: '#888', marginBottom: 20 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: '#E6E6E2', backgroundColor: '#FFF' },
   input: { flex: 1, maxHeight: 100, backgroundColor: '#F2F2EF', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 11 },
