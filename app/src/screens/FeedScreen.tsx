@@ -20,6 +20,7 @@ type Moment = {
   id: string;
   creator_id: string;
   meeting_place: string | null;
+  meeting_address: string | null;
   title: string;
   description: string | null;
   category: string;
@@ -192,7 +193,7 @@ export default function FeedScreen() {
               </View>
               <Text style={styles.cardTitle}>{item.title}</Text>
               {!!item.description && <Text style={styles.description} numberOfLines={2}>{item.description}</Text>}
-              {item.meeting_place ? <Text style={styles.description}>📍 {item.meeting_place}</Text> : <Text style={styles.description}>Lieu public non renseigné</Text>}
+              {item.meeting_place ? <Text style={styles.description}>📍 {item.meeting_place}{item.meeting_address ? ` — ${item.meeting_address}` : ''}</Text> : <Text style={styles.description}>Lieu public non renseigné</Text>}
               <Text style={styles.date}>{format(new Date(item.starts_at), "EEEE d MMMM • HH'h'", { locale: fr })}</Text>
               <View style={styles.cardBottom}>
                 <Text style={styles.meta}>Jusqu'à {item.max_participants} personnes</Text>
