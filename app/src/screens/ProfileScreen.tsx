@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, Text
 import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../lib/supabase';
 
+type BlockedUser = { user_id: string; display_name: string };
 type Mode = 'local' | 'traveler';
 
 export default function ProfileScreen() {
@@ -13,6 +14,9 @@ export default function ProfileScreen() {
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [blocked, setBlocked] = useState<BlockedUser[]>([]);
+  const [blockError, setBlockError] = useState('');
+  const [blocksLoading, setBlocksLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -33,7 +37,27 @@ export default function ProfileScreen() {
     }
   }, []);
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  const loadBlocks = useCallback(async () => {
+    setBlocksLoading(true);
+    setBlockError('');
+    const { data, error } = await supabase.rpc('list_my_blocks');
+    setBlocked(error ? [] : (data as BlockedUser[]) ?? []);
+    if (error) setBlockError(error.message);
+    setBlocksLoading(false);
+  }, []);
+
+  useFocusEffect(useCallback(() => { void load(); void loadBlocks(); }, [load, loadBlocks]));
+
+  function unblock(user: BlockedUser) {
+    Alert.alert('Débloquer cet utilisateur ?', user.display_name, [
+      { text: 'Retour', style: 'cancel' },
+      { text: 'Débloquer', onPress: async () => {
+        const { error } = await supabase.rpc('unblock_user', { p_user_id: user.user_id });
+        if (error) { Alert.alert('Déblocage impossible', error.message); return; }
+        await loadBlocks();
+      } },
+    ]);
+  }
 
   async function save() {
     if (!name.trim() || saving || !ready) return;
@@ -86,6 +110,15 @@ export default function ProfileScreen() {
           <Pressable onPress={load} style={styles.button}><Text style={styles.buttonText}>Réessayer</Text></Pressable>
         </>
       )}
+      <Text style={styles.label}>Utilisateurs bloqués</Text>
+      {blocksLoading ? <ActivityIndicator /> : blockError ? (
+        <Pressable onPress={loadBlocks}><Text style={styles.error}>Chargement impossible — Réessayer</Text></Pressable>
+      ) : blocked.length === 0 ? <Text style={styles.blockEmpty}>Aucun utilisateur bloqué</Text> : blocked.map((user) => (
+        <View key={user.user_id} style={styles.blockRow}>
+          <Text style={styles.blockName}>{user.display_name}</Text>
+          <Pressable onPress={() => unblock(user)}><Text style={styles.unblock}>Débloquer</Text></Pressable>
+        </View>
+      ))}
       <Pressable disabled={saving} onPress={signOut} style={styles.signOut}>
         <Text style={styles.signOutText}>Se déconnecter</Text>
       </Pressable>
@@ -110,6 +143,10 @@ const styles = StyleSheet.create({
   buttonText: { color: '#FFF', fontWeight: '800' },
   disabled: { opacity: 0.4 },
   error: { marginTop: 18, color: '#7A4242' },
+  blockEmpty: { color: '#777' },
+  blockRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#DDD' },
+  blockName: { flex: 1, color: '#222', marginRight: 12 },
+  unblock: { color: '#7A4242', fontWeight: '700', paddingVertical: 8 },
   signOut: { marginTop: 20, alignItems: 'center', padding: 15, borderRadius: 14, borderWidth: 1, borderColor: '#DDD' },
   signOutText: { color: '#7A4242', fontWeight: '700' },
 });
