@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker, Region } from 'react-native-maps';
+import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../lib/supabase';
 
 type Moment = { id: string; title: string; meeting_place: string | null; meeting_address: string | null; latitude: number; longitude: number };
@@ -10,17 +11,23 @@ const PARIS: Region = { latitude: 48.8566, longitude: 2.3522, latitudeDelta: 0.1
 export default function MapScreen() {
   const [moments, setMoments] = useState<Moment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let alive = true;
+    let request = 0;
+    setMoments([]);
+    setLoading(true);
+    setFailed(false);
     const load = async () => {
-      const { data } = await supabase.from('moments').select('id,title,meeting_place,meeting_address,latitude,longitude').eq('status', 'open');
-      if (alive) { setMoments((data as Moment[]) ?? []); setLoading(false); }
+      const id = ++request;
+      const { data, error } = await supabase.from('moments').select('id,title,meeting_place,meeting_address,latitude,longitude').eq('status', 'open');
+      if (alive && id === request) { setMoments(error ? [] : (data as Moment[]) ?? []); setFailed(Boolean(error)); setLoading(false); }
     };
     load();
     const channel = supabase.channel('map-moments').on('postgres_changes', { event: '*', schema: 'public', table: 'moments' }, load).subscribe();
     return () => { alive = false; supabase.removeChannel(channel); };
-  }, []);
+  }, []));
 
   return (
     <View style={styles.container}>
@@ -30,7 +37,7 @@ export default function MapScreen() {
         ))}
       </MapView>
       {loading ? <ActivityIndicator style={styles.loading} /> : null}
-      {!loading && moments.length === 0 ? <View style={styles.empty}><Text>Aucun Moment ouvert sur la carte.</Text></View> : null}
+      {!loading && moments.length === 0 ? <View style={styles.empty}><Text>{failed ? 'Carte indisponible. Reviens sur cet écran pour réessayer.' : 'Aucun Moment ouvert sur la carte.'}</Text></View> : null}
     </View>
   );
 }
