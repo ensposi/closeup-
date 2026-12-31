@@ -56,7 +56,6 @@ export default function CreateMomentScreen() {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('coffee');
   const [maxParticipants, setMaxParticipants] = useState('6');
-  const [meetingPlace, setMeetingPlace] = useState('');
   const [addressQuery, setAddressQuery] = useState('');
   const [selectedAddress, setSelectedAddress] = useState<Address | null>(null);
   const [suggestions, setSuggestions] = useState<Address[]>([]);
@@ -107,7 +106,7 @@ export default function CreateMomentScreen() {
   }
 
   async function createMoment() {
-    if (!title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5 || saving || searching) return;
+    if (!title.trim() || addressQuery.trim().length < 5 || saving || searching) return;
     Keyboard.dismiss();
     setSaving(true);
     try {
@@ -141,7 +140,7 @@ export default function CreateMomentScreen() {
         starts_at: starts.toISOString(),
         ends_at: ends.toISOString(),
         max_participants: Math.min(20, Math.max(2, Number(maxParticipants) || 6)),
-        meeting_place: meetingPlace.trim(),
+        meeting_place: address.label.trim().slice(0, 100),
         meeting_address: address.label.slice(0, 180),
         latitude: address.latitude,
         longitude: address.longitude,
@@ -149,7 +148,7 @@ export default function CreateMomentScreen() {
         status: 'open',
       });
       if (error) throw error;
-      setTitle(''); setDescription(''); setMeetingPlace(''); setAddressQuery(''); setSelectedAddress(null); setSuggestions([]);
+      setTitle(''); setDescription(''); setAddressQuery(''); setSelectedAddress(null); setSuggestions([]);
       Alert.alert('Moment publié', 'Il est maintenant visible sur la carte.');
     } catch (error: any) {
       Alert.alert('Impossible de publier', error?.message ?? 'Une erreur est survenue.');
@@ -158,7 +157,7 @@ export default function CreateMomentScreen() {
     }
   }
 
-  const disabled = saving || searching || !title.trim() || meetingPlace.trim().length < 3 || addressQuery.trim().length < 5;
+  const disabled = saving || searching || !title.trim() || addressQuery.trim().length < 5;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -183,9 +182,6 @@ export default function CreateMomentScreen() {
 
       <Text style={styles.label}>Nombre maximum</Text>
       <TextInput value={maxParticipants} onChangeText={setMaxParticipants} keyboardType="number-pad" style={styles.input} maxLength={2} editable={!saving} />
-
-      <Text style={styles.label}>Lieu public de rendez-vous</Text>
-      <TextInput value={meetingPlace} onChangeText={setMeetingPlace} placeholder="Nom du café, parc, musée…" maxLength={100} style={styles.input} editable={!saving} />
 
       <Text style={styles.label}>Adresse du rendez-vous</Text>
       <TextInput value={addressQuery} onChangeText={(value) => { setAddressQuery(value); setSelectedAddress(null); }} placeholder="Numéro, rue, ville" maxLength={180} style={styles.input} autoCorrect={false} editable={!saving} />
