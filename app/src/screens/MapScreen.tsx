@@ -26,7 +26,7 @@ export default function MapScreen() {
     <View style={styles.container}>
       <MapView style={StyleSheet.absoluteFill} initialRegion={PARIS} showsUserLocation showsMyLocationButton>
         {moments.map((moment) => (
-          <Marker key={moment.id} coordinate={{ latitude: moment.latitude, longitude: moment.longitude }} title={moment.title} description={[moment.meeting_place, moment.meeting_address].filter(Boolean).join(' — ') || 'Lieu non renseigné'} />
+          <Marker key={moment.id} coordinate={{ latitude: moment.latitude, longitude: moment.longitude }} title={moment.title} description={(moment.meeting_place && moment.meeting_address?.startsWith(moment.meeting_place) ? moment.meeting_address : [moment.meeting_place, moment.meeting_address].filter(Boolean).join(' — ')) || 'Adresse non renseignée'} />
         ))}
       </MapView>
       {loading ? <ActivityIndicator style={styles.loading} /> : null}
