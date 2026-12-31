@@ -17,3 +17,13 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     detectSessionInUrl: false,
   },
 });
+
+// Recovery runs in memory, isolated from the main app session and navigation.
+export const recoveryClient = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    storageKey: 'closeup-password-recovery',
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false,
+  },
+});
