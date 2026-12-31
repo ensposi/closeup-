@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
@@ -36,6 +36,11 @@ export default function FeedScreen() {
   const [joined, setJoined] = useState<Set<string>>(new Set());
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Moment | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editCategory, setEditCategory] = useState('coffee');
+  const [editCapacity, setEditCapacity] = useState('6');
   const [filter, setFilter] = useState('Tous');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -108,6 +113,37 @@ export default function FeedScreen() {
     ]);
   };
 
+  const startEditing = (moment: Moment) => {
+    setEditTitle(moment.title);
+    setEditDescription(moment.description ?? '');
+    setEditCategory(moment.category);
+    setEditCapacity(String(moment.max_participants));
+    setEditing(moment);
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    const capacity = Number(editCapacity);
+    if (!editTitle.trim() || !Number.isInteger(capacity) || capacity < 2 || capacity > 20) {
+      Alert.alert('Informations invalides', 'Saisis un titre et un nombre de participants entre 2 et 20.');
+      return;
+    }
+    setPendingId(editing.id);
+    try {
+      const { error } = await supabase.rpc('edit_moment', {
+        p_moment_id: editing.id, p_title: editTitle.trim(), p_description: editDescription.trim(),
+        p_category: editCategory, p_max_participants: capacity,
+      });
+      if (error) throw error;
+      setEditing(null);
+      await load();
+    } catch (error: any) {
+      Alert.alert('Modification impossible', error?.message ?? 'Une erreur est survenue.');
+    } finally {
+      setPendingId(null);
+    }
+  };
+
   const header = useMemo(() => (
     <>
       <View style={styles.hero}>
@@ -162,10 +198,40 @@ export default function FeedScreen() {
                   <Text style={styles.joinText}>{pendingId === item.id ? '…' : isHost ? 'Annuler' : isJoined ? 'Quitter' : item.status === 'full' ? 'Complet' : item.status === 'started' ? 'En cours' : 'Rejoindre'}</Text>
                 </Pressable>
               </View>
+              {isHost && (item.status === 'open' || item.status === 'full') && new Date(item.starts_at).getTime() > Date.now() ? (
+                <Pressable disabled={pendingId !== null} onPress={() => startEditing(item)} style={styles.editButton}>
+                  <Text style={styles.editButtonText}>Modifier le Moment</Text>
+                </Pressable>
+              ) : null}
             </View>
           );
         }}
       />
+      <Modal visible={editing !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!pendingId) setEditing(null); }}>
+        <ScrollView style={styles.editor} contentContainerStyle={styles.editorContent} keyboardShouldPersistTaps="handled">
+          <Text style={styles.title}>Modifier le Moment</Text>
+          <Text style={styles.editorLabel}>Titre</Text>
+          <TextInput value={editTitle} onChangeText={setEditTitle} maxLength={70} style={styles.editorInput} />
+          <Text style={styles.editorLabel}>Description</Text>
+          <TextInput value={editDescription} onChangeText={setEditDescription} maxLength={300} multiline style={[styles.editorInput, styles.editorDescription]} />
+          <Text style={styles.editorLabel}>Catégorie</Text>
+          <View style={styles.editorCategories}>
+            {CATEGORIES.filter((label) => label !== 'Tous').map((label) => (
+              <Pressable key={label} onPress={() => setEditCategory(CATEGORY_VALUES[label])} style={[styles.filter, editCategory === CATEGORY_VALUES[label] && styles.filterActive]}>
+                <Text style={[styles.filterText, editCategory === CATEGORY_VALUES[label] && styles.filterTextActive]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.editorLabel}>Nombre maximum de participants</Text>
+          <TextInput value={editCapacity} onChangeText={setEditCapacity} keyboardType="number-pad" maxLength={2} style={styles.editorInput} />
+          <Pressable disabled={pendingId !== null} onPress={saveEdit} style={[styles.join, styles.editorSave, pendingId !== null && styles.joinDisabled]}>
+            <Text style={styles.joinText}>{pendingId !== null ? 'Enregistrement…' : 'Enregistrer'}</Text>
+          </Pressable>
+          <Pressable disabled={pendingId !== null} onPress={() => setEditing(null)} style={styles.editButton}>
+            <Text style={styles.editButtonText}>Retour</Text>
+          </Pressable>
+        </ScrollView>
+      </Modal>
     </View>
   );
 }
@@ -197,5 +263,14 @@ const styles = StyleSheet.create({
   actionSecondary: { backgroundColor: '#7A4242' },
   joinDisabled: { backgroundColor: '#999' },
   joinText: { color: '#FFF', fontWeight: '800' },
+  editButton: { borderWidth: 1, borderColor: '#DDD', borderRadius: 14, padding: 12, marginTop: 12, alignItems: 'center' },
+  editButtonText: { color: '#222', fontWeight: '700' },
+  editor: { flex: 1, backgroundColor: '#F7F7F5' },
+  editorContent: { padding: 22, paddingBottom: 40 },
+  editorLabel: { fontWeight: '700', marginTop: 18, marginBottom: 8, color: '#222' },
+  editorInput: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#DDD', borderRadius: 14, padding: 14, fontSize: 16, color: '#111' },
+  editorDescription: { minHeight: 100, textAlignVertical: 'top' },
+  editorCategories: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  editorSave: { marginTop: 22, alignItems: 'center' },
   empty: { textAlign: 'center', color: '#777', paddingHorizontal: 40, paddingVertical: 40 },
 });
