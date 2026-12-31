@@ -1,11 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from '../lib/supabase';
 
 const CATEGORIES = ['Tous', '☕ Café', '🍸 Apéro', '🎵 Concert', '🥾 Randonnée', '🍽️ Food', '⚽ Sport'];
-const categoryValue = (label: string) => label === 'Tous' ? null : label.slice(2).trim().toLowerCase();
+const CATEGORY_VALUES: Record<string, string> = {
+  '☕ Café': 'coffee',
+  '🍸 Apéro': 'aperitif',
+  '🎵 Concert': 'concert',
+  '🥾 Randonnée': 'hike',
+  '🍽️ Food': 'food',
+  '⚽ Sport': 'sport',
+};
+const categoryValue = (label: string) => CATEGORY_VALUES[label] ?? null;
 
 type Moment = {
   id: string;
@@ -21,6 +30,7 @@ type Moment = {
 };
 
 export default function FeedScreen() {
+  const navigation = useNavigation<any>();
   const [moments, setMoments] = useState<Moment[]>([]);
   const [joined, setJoined] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('Tous');
@@ -55,9 +65,18 @@ export default function FeedScreen() {
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const join = async (id: string) => {
-    const { error } = await supabase.rpc('join_moment', { p_moment_id: id });
-    if (error) Alert.alert('Moment indisponible', error.message);
-    else { setJoined((old) => new Set(old).add(id)); await load(); }
+    const { data, error } = await supabase.rpc('join_moment', { p_moment_id: id });
+    if (error) {
+      Alert.alert('Moment indisponible', error.message);
+      return;
+    }
+    setJoined((old) => new Set(old).add(id));
+    if (typeof data?.room_id === 'string') {
+      navigation.navigate('ChatThread', { roomId: data.room_id });
+    } else {
+      navigation.navigate('Chat');
+    }
+    await load();
   };
 
   const header = useMemo(() => (
