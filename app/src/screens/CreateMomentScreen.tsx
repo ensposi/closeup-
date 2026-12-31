@@ -1,10 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import MapView, { Marker, LatLng } from 'react-native-maps';
 import { supabase } from '../lib/supabase';
 
 const PARIS = { latitude: 48.8566, longitude: 2.3522, latitudeDelta: 0.12, longitudeDelta: 0.12 };
+
+type AddressSuggestion = { label: string; latitude: number; longitude: number };
 
 const CATEGORIES = [
   { value: 'coffee', label: '☕ Café' },
@@ -23,12 +25,59 @@ export default function CreateMomentScreen() {
   const [saving, setSaving] = useState(false);
   const [meetingPlace, setMeetingPlace] = useState('');
   const [meetingAddress, setMeetingAddress] = useState('');
+  const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
+  const [addressLoading, setAddressLoading] = useState(false);
+  const [addressError, setAddressError] = useState('');
   const [searchAddress, setSearchAddress] = useState('');
   const [geocoding, setGeocoding] = useState(false);
   const [venuePoint, setVenuePoint] = useState<LatLng | null>(null);
   const [draftPoint, setDraftPoint] = useState<LatLng | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
   const mapRef = useRef<MapView>(null);
+
+  useEffect(() => {
+    const query = meetingAddress.trim();
+    setSuggestions([]);
+    setAddressError('');
+    if (query.length < 3 || venuePoint || mapOpen) {
+      setAddressLoading(false);
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    setAddressLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const url = `https://data.geopf.fr/geocodage/completion/?text=${encodeURIComponent(query)}&terr=METROPOLE&type=StreetAddress&maximumResponses=5`;
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error('Service indisponible');
+        const json = await response.json();
+        const rows: unknown[] = Array.isArray(json?.results) ? json.results : [];
+        const valid = rows.flatMap((row: any): AddressSuggestion[] => {
+          if (typeof row?.fulltext !== 'string' || typeof row?.x !== 'number' || typeof row?.y !== 'number') return [];
+          if (!Number.isFinite(row.x) || !Number.isFinite(row.y) || Math.abs(row.x) > 180 || Math.abs(row.y) > 90) return [];
+          return [{ label: row.fulltext, latitude: row.y, longitude: row.x }];
+        });
+        if (active) {
+          setSuggestions(valid);
+          if (!valid.length) setAddressError('Aucune adresse trouvée. Ajoute la ville ou le code postal.');
+        }
+      } catch {
+        if (active) setAddressError('Recherche indisponible. Tu peux choisir un point sur la carte.');
+      } finally {
+        if (active) setAddressLoading(false);
+      }
+    }, 350);
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
+  }, [meetingAddress, venuePoint, mapOpen]);
+
+  function selectAddress(suggestion: AddressSuggestion) {
+    Keyboard.dismiss();
+    setMeetingAddress(suggestion.label.slice(0, 180));
+    setVenuePoint({ latitude: suggestion.latitude, longitude: suggestion.longitude });
+    setSuggestions([]);
+    setAddressError('');
+  }
 
   async function centerMap() {
     try {
@@ -148,14 +197,25 @@ export default function CreateMomentScreen() {
 
       <Text style={styles.label}>Lieu public de rendez-vous</Text>
       <TextInput value={meetingPlace} onChangeText={setMeetingPlace} placeholder="Nom du café, parc, musée…" maxLength={100} style={styles.input} />
-      <Pressable style={styles.info} onPress={() => { setDraftPoint(venuePoint); setSearchAddress(meetingAddress); setMapOpen(true); }}>
-        <Text style={styles.infoTitle}>{venuePoint ? '✓ Lieu sélectionné — modifier' : '📍 Choisir un lieu sur la carte'}</Text>
-        <Text style={styles.infoText}>Choisis un lieu public, jamais ton domicile. Seul le point choisi sera publié.</Text>
+      <Text style={styles.label}>Adresse du rendez-vous</Text>
+      <TextInput value={meetingAddress} onChangeText={(value) => { setMeetingAddress(value); setVenuePoint(null); }} placeholder="Commence à saisir une rue ou une adresse" maxLength={180} style={styles.input} autoCorrect={false} editable={!saving} />
+      {addressLoading ? <ActivityIndicator style={styles.addressLoader} /> : null}
+      {suggestions.length > 0 ? (
+        <View style={styles.suggestions}>
+          {suggestions.map((suggestion, index) => (
+            <Pressable key={`${suggestion.latitude}-${suggestion.longitude}-${index}`} style={styles.suggestion} onPress={() => selectAddress(suggestion)}>
+              <Text style={styles.suggestionText}>📍 {suggestion.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {addressError ? <Text style={styles.infoText}>{addressError}</Text> : null}
+      {venuePoint ? <Text style={styles.infoTitle}>✓ Lieu sélectionné</Text> : null}
+      <Text style={styles.addressSource}>Suggestions d’adresses : IGN / Géoplateforme</Text>
+      <Pressable style={styles.info} onPress={() => { Keyboard.dismiss(); setDraftPoint(venuePoint); setSearchAddress(meetingAddress); setMapOpen(true); }}>
+        <Text style={styles.infoTitle}>{venuePoint ? 'Vérifier sur la carte (facultatif)' : 'Choisir sur la carte à la place'}</Text>
+        <Text style={styles.infoText}>Choisis un lieu public, jamais ton domicile. Seul le lieu choisi sera publié.</Text>
       </Pressable>
-      {venuePoint ? <>
-        <Text style={styles.label}>Adresse du lieu (vérifie et corrige si nécessaire)</Text>
-        <TextInput value={meetingAddress} onChangeText={setMeetingAddress} placeholder="Rue, code postal, ville" maxLength={180} style={styles.input} />
-      </> : null}
       <Modal visible={mapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!geocoding) setMapOpen(false); }}>
         <View style={styles.mapSheet}>
           <View style={styles.mapControls}>
@@ -203,6 +263,11 @@ const styles = StyleSheet.create({
   info: { backgroundColor: '#ECECE7', borderRadius: 15, padding: 14, marginTop: 18 },
   infoTitle: { fontWeight: '800' },
   infoText: { color: '#666', lineHeight: 18, marginTop: 4 },
+  addressLoader: { marginVertical: 10 },
+  suggestions: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#DDD', borderRadius: 12, marginTop: 6, overflow: 'hidden' },
+  suggestion: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#EEE' },
+  suggestionText: { color: '#222', fontSize: 15 },
+  addressSource: { color: '#777', fontSize: 11, marginTop: 5 },
   mapSheet: { flex: 1, backgroundColor: '#F7F7F5' },
   map: { flex: 1 },
   mapControls: { padding: 16 },
