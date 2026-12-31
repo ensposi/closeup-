@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker, Region } from 'react-native-maps';
 import { supabase } from '../lib/supabase';
 
-type Moment = { id: string; title: string; latitude: number; longitude: number };
+type Moment = { id: string; title: string; meeting_place: string | null; latitude: number; longitude: number };
 
 const PARIS: Region = { latitude: 48.8566, longitude: 2.3522, latitudeDelta: 0.12, longitudeDelta: 0.12 };
 
@@ -14,7 +14,7 @@ export default function MapScreen() {
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      const { data } = await supabase.from('moments').select('id,title,latitude,longitude').eq('status', 'open');
+      const { data } = await supabase.from('moments').select('id,title,meeting_place,latitude,longitude').eq('status', 'open');
       if (alive) { setMoments((data as Moment[]) ?? []); setLoading(false); }
     };
     load();
@@ -26,7 +26,7 @@ export default function MapScreen() {
     <View style={styles.container}>
       <MapView style={StyleSheet.absoluteFill} initialRegion={PARIS} showsUserLocation showsMyLocationButton>
         {moments.map((moment) => (
-          <Marker key={moment.id} coordinate={{ latitude: moment.latitude, longitude: moment.longitude }} title={moment.title} description="Moment CloseUp" />
+          <Marker key={moment.id} coordinate={{ latitude: moment.latitude, longitude: moment.longitude }} title={moment.title} description={moment.meeting_place ?? 'Lieu non renseigné'} />
         ))}
       </MapView>
       {loading ? <ActivityIndicator style={styles.loading} /> : null}
