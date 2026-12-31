@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import MapView, { Marker, LatLng } from 'react-native-maps';
 import { supabase } from '../lib/supabase';
@@ -22,6 +22,9 @@ export default function CreateMomentScreen() {
   const [maxParticipants, setMaxParticipants] = useState('6');
   const [saving, setSaving] = useState(false);
   const [meetingPlace, setMeetingPlace] = useState('');
+  const [meetingAddress, setMeetingAddress] = useState('');
+  const [searchAddress, setSearchAddress] = useState('');
+  const [geocoding, setGeocoding] = useState(false);
   const [venuePoint, setVenuePoint] = useState<LatLng | null>(null);
   const [draftPoint, setDraftPoint] = useState<LatLng | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
@@ -36,6 +39,52 @@ export default function CreateMomentScreen() {
       mapRef.current?.animateToRegion({ latitude: coords.latitude, longitude: coords.longitude, latitudeDelta: 0.08, longitudeDelta: 0.08 });
     } catch (error: any) {
       Alert.alert('Localisation indisponible', error?.message ?? 'Tu peux déplacer la carte manuellement.');
+    }
+  }
+
+  async function authorizeGeocoding() {
+    if (Platform.OS === 'android') {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (permission.status !== 'granted') throw new Error('Autorise la localisation ou choisis le point manuellement.');
+    }
+  }
+
+  async function findAddress() {
+    if (!searchAddress.trim() || geocoding) return;
+    Keyboard.dismiss();
+    setGeocoding(true);
+    try {
+      await authorizeGeocoding();
+      const results = await Location.geocodeAsync(searchAddress.trim());
+      const result = results[0];
+      if (!result) throw new Error('Adresse introuvable. Ajoute la ville et le code postal.');
+      const point = { latitude: result.latitude, longitude: result.longitude };
+      setDraftPoint(point);
+      mapRef.current?.animateToRegion({ ...point, latitudeDelta: 0.015, longitudeDelta: 0.015 });
+    } catch (error: any) {
+      Alert.alert('Recherche impossible', error?.message ?? 'Choisis le point sur la carte.');
+    } finally {
+      setGeocoding(false);
+    }
+  }
+
+  async function confirmVenue() {
+    if (!draftPoint || geocoding) return;
+    const point = draftPoint;
+    setGeocoding(true);
+    try {
+      await authorizeGeocoding();
+      const [address] = await Location.reverseGeocodeAsync(point);
+      const street = [address?.streetNumber, address?.street].filter(Boolean).join(' ');
+      const city = [address?.postalCode, address?.city ?? address?.district].filter(Boolean).join(' ');
+      setMeetingAddress([street, city].filter(Boolean).join(', ').slice(0, 180));
+    } catch {
+      // A confirmed pin remains usable; the address can be entered manually.
+      setMeetingAddress('');
+    } finally {
+      setVenuePoint(point);
+      setMapOpen(false);
+      setGeocoding(false);
     }
   }
 
@@ -57,13 +106,14 @@ export default function CreateMomentScreen() {
         ends_at: ends.toISOString(),
         max_participants: Math.min(20, Math.max(2, Number(maxParticipants) || 6)),
         meeting_place: meetingPlace.trim(),
+        meeting_address: meetingAddress.trim() || null,
         latitude: venuePoint.latitude,
         longitude: venuePoint.longitude,
         location: `POINT(${venuePoint.longitude} ${venuePoint.latitude})`,
         status: 'open',
       });
       if (error) throw error;
-      setTitle(''); setDescription(''); setMeetingPlace(''); setVenuePoint(null);
+      setTitle(''); setDescription(''); setMeetingPlace(''); setMeetingAddress(''); setSearchAddress(''); setVenuePoint(null);
       Alert.alert('Moment publié', 'Il est maintenant visible autour de toi.');
     } catch (error: any) {
       Alert.alert('Impossible de publier', error?.message ?? 'Une erreur est survenue.');
@@ -98,25 +148,33 @@ export default function CreateMomentScreen() {
 
       <Text style={styles.label}>Lieu public de rendez-vous</Text>
       <TextInput value={meetingPlace} onChangeText={setMeetingPlace} placeholder="Nom du café, parc, musée…" maxLength={100} style={styles.input} />
-      <Pressable style={styles.info} onPress={() => { setDraftPoint(venuePoint); setMapOpen(true); }}>
+      <Pressable style={styles.info} onPress={() => { setDraftPoint(venuePoint); setSearchAddress(meetingAddress); setMapOpen(true); }}>
         <Text style={styles.infoTitle}>{venuePoint ? '✓ Lieu sélectionné — modifier' : '📍 Choisir un lieu sur la carte'}</Text>
         <Text style={styles.infoText}>Choisis un lieu public, jamais ton domicile. Seul le point choisi sera publié.</Text>
       </Pressable>
-      <Modal visible={mapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setMapOpen(false)}>
+      {venuePoint ? <>
+        <Text style={styles.label}>Adresse du lieu (vérifie et corrige si nécessaire)</Text>
+        <TextInput value={meetingAddress} onChangeText={setMeetingAddress} placeholder="Rue, code postal, ville" maxLength={180} style={styles.input} />
+      </> : null}
+      <Modal visible={mapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!geocoding) setMapOpen(false); }}>
         <View style={styles.mapSheet}>
           <View style={styles.mapControls}>
             <Text style={styles.infoTitle}>Choisir le rendez-vous</Text>
-            <Text style={styles.infoText}>Appuie sur un lieu public sur la carte.</Text>
-            <Pressable onPress={centerMap} style={styles.mapAction}><Text style={styles.infoTitle}>Centrer sur ma zone</Text></Pressable>
+            <Text style={styles.infoText}>Recherche une rue et une ville, puis vérifie le point sur la carte.</Text>
+            <TextInput value={searchAddress} onChangeText={setSearchAddress} placeholder="Rue, code postal, ville" style={styles.input} returnKeyType="search" onSubmitEditing={findAddress} editable={!geocoding} />
+            <Pressable disabled={geocoding || !searchAddress.trim()} onPress={findAddress} style={[styles.mapAction, (geocoding || !searchAddress.trim()) && styles.disabled]}>
+              <Text style={styles.infoTitle}>{geocoding ? 'Recherche…' : 'Rechercher l’adresse'}</Text>
+            </Pressable>
+            <Pressable disabled={geocoding} onPress={centerMap} style={styles.mapAction}><Text style={styles.infoTitle}>Centrer sur ma zone</Text></Pressable>
           </View>
-          <MapView ref={mapRef} style={styles.map} initialRegion={draftPoint ? { ...draftPoint, latitudeDelta: 0.06, longitudeDelta: 0.06 } : PARIS} onPress={(event) => setDraftPoint(event.nativeEvent.coordinate)}>
+          <MapView ref={mapRef} style={styles.map} initialRegion={draftPoint ? { ...draftPoint, latitudeDelta: 0.06, longitudeDelta: 0.06 } : PARIS} onPress={(event) => { if (!geocoding) setDraftPoint(event.nativeEvent.coordinate); }}>
             {draftPoint ? <Marker coordinate={draftPoint} title="Lieu choisi" /> : null}
           </MapView>
           <View style={styles.mapControls}>
-            <Pressable disabled={!draftPoint} onPress={() => { setVenuePoint(draftPoint); setMapOpen(false); }} style={[styles.publish, !draftPoint && styles.disabled]}>
+            <Pressable disabled={!draftPoint || geocoding} onPress={confirmVenue} style={[styles.publish, (!draftPoint || geocoding) && styles.disabled]}>
               <Text style={styles.publishText}>Confirmer le lieu</Text>
             </Pressable>
-            <Pressable onPress={() => setMapOpen(false)} style={styles.mapAction}><Text style={styles.infoTitle}>Retour</Text></Pressable>
+            <Pressable disabled={geocoding} onPress={() => setMapOpen(false)} style={styles.mapAction}><Text style={styles.infoTitle}>Retour</Text></Pressable>
           </View>
         </View>
       </Modal>
