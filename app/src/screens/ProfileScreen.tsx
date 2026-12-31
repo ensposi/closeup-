@@ -94,7 +94,7 @@ export default function ProfileScreen() {
       const { error } = await supabase.rpc('delete_my_account');
       if (error) throw error;
       setDeletePassword('');
-      await supabase.auth.signOut({ scope: 'local' });
+      try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* Account has already been deleted. */ }
       setSession(null);
       Alert.alert('Compte supprimé', 'Ton compte a été définitivement supprimé.');
     } catch (error: any) {
