@@ -19,7 +19,10 @@ export default function ChatListScreen() {
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
   useEffect(() => {
-    const channel = supabase.channel('chat-list').on('postgres_changes', { event: '*', schema: 'public', table: 'chat_rooms' }, load).subscribe();
+    const channel = supabase.channel('chat-list')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_rooms' }, load)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'moments' }, load)
+      .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [load]);
 

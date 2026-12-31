@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { supabase } from '../lib/supabase';
+import ParticipantsModal from './ParticipantsModal';
 
 const CATEGORIES = ['Tous', '☕ Café', '🍸 Apéro', '🎵 Concert', '🥾 Randonnée', '🍽️ Food', '⚽ Sport'];
 const CATEGORY_VALUES: Record<string, string> = {
@@ -27,6 +28,7 @@ type Moment = {
   starts_at: string;
   ends_at: string;
   max_participants: number;
+  participant_count: number;
   status: string;
   latitude: number;
   longitude: number;
@@ -36,6 +38,8 @@ export default function FeedScreen() {
   const navigation = useNavigation<any>();
   const [moments, setMoments] = useState<Moment[]>([]);
   const [joined, setJoined] = useState<Set<string>>(new Set());
+  const [removed, setRemoved] = useState<Set<string>>(new Set());
+  const [managingId, setManagingId] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Moment | null>(null);
@@ -46,20 +50,25 @@ export default function FeedScreen() {
   const [filter, setFilter] = useState('Tous');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const loadRequest = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++loadRequest.current;
     const { data: { user } } = await supabase.auth.getUser();
-    setCurrentUserId(user?.id ?? null);
     const category = categoryValue(filter);
     let query = supabase.from('moments').select('*').in('status', ['open', 'full', 'started']).order('starts_at', { ascending: true });
     if (category) query = query.eq('category', category);
-    const [{ data, error }, { data: participantRows }] = await Promise.all([
+    const [{ data, error }, { data: participantRows }, { data: removedRows, error: removalError }] = await Promise.all([
       query,
       user ? supabase.from('moment_participants').select('moment_id').eq('user_id', user.id) : Promise.resolve({ data: [] as { moment_id: string }[] }),
+      user ? supabase.from('moment_removed_participants').select('moment_id').eq('user_id', user.id) : Promise.resolve({ data: [] as { moment_id: string }[], error: null }),
     ]);
+    if (request !== loadRequest.current) return;
+    setCurrentUserId(user?.id ?? null);
     if (error) Alert.alert('Impossible de charger les Moments', error.message);
     setMoments((data as Moment[]) ?? []);
     setJoined(new Set((participantRows ?? []).map((row) => row.moment_id)));
+    if (!removalError) setRemoved(new Set((removedRows ?? []).map((row) => row.moment_id)));
     setLoading(false);
   }, [filter]);
 
@@ -201,6 +210,8 @@ export default function FeedScreen() {
     </>
   ), [filter]);
 
+  const managedMoment = moments.find((moment) => moment.id === managingId);
+
   return (
     <View style={styles.container}>
       {loading ? <ActivityIndicator style={styles.loader} /> : null}
@@ -214,7 +225,8 @@ export default function FeedScreen() {
         renderItem={({ item }) => {
           const isJoined = joined.has(item.id);
           const isHost = currentUserId === item.creator_id;
-          const disabled = !currentUserId || pendingId !== null || (!isHost && !isJoined && item.status !== 'open');
+          const isRemoved = removed.has(item.id);
+          const disabled = !currentUserId || pendingId !== null || isRemoved || (!isHost && !isJoined && item.status !== 'open');
           return (
             <View style={styles.card}>
               <View style={styles.cardTop}>
@@ -226,11 +238,17 @@ export default function FeedScreen() {
               {item.meeting_place ? <Text style={styles.description}>📍 {item.meeting_address?.startsWith(item.meeting_place) ? item.meeting_address : [item.meeting_place, item.meeting_address].filter(Boolean).join(' — ')}</Text> : <Text style={styles.description}>Adresse non renseignée</Text>}
               <Text style={styles.date}>{format(new Date(item.starts_at), "EEEE d MMMM • HH'h'", { locale: fr })}</Text>
               <View style={styles.cardBottom}>
-                <Text style={styles.meta}>Jusqu'à {item.max_participants} personnes</Text>
+                <Text style={styles.meta}>{item.participant_count ?? '—'}/{item.max_participants} invités inscrits</Text>
                 <Pressable disabled={disabled} onPress={() => isHost || isJoined ? confirmAction(item, isHost) : join(item.id)} style={[styles.join, (isHost || isJoined) && styles.actionSecondary, disabled && styles.joinDisabled]}>
-                  <Text style={styles.joinText}>{pendingId === item.id ? '…' : isHost ? 'Annuler' : isJoined ? 'Quitter' : item.status === 'full' ? 'Complet' : item.status === 'started' ? 'En cours' : 'Rejoindre'}</Text>
+                  <Text style={styles.joinText}>{pendingId === item.id ? '…' : isHost ? 'Annuler' : isRemoved ? 'Retiré' : isJoined ? 'Quitter' : item.status === 'full' ? 'Complet' : item.status === 'started' ? 'En cours' : 'Rejoindre'}</Text>
                 </Pressable>
               </View>
+              {isHost ? (
+                <Pressable disabled={pendingId !== null} onPress={() => setManagingId(item.id)} style={styles.editButton}>
+                  <Text style={styles.editButtonText}>Gérer les participants</Text>
+                </Pressable>
+              ) : null}
+              {isRemoved ? <Text style={styles.description}>L’organisateur t’a retiré de ce Moment.</Text> : null}
               {isHost && (item.status === 'open' || item.status === 'full') && new Date(item.starts_at).getTime() > Date.now() ? (
                 <Pressable disabled={pendingId !== null} onPress={() => startEditing(item)} style={styles.editButton}>
                   <Text style={styles.editButtonText}>Modifier le Moment</Text>
@@ -245,6 +263,12 @@ export default function FeedScreen() {
           );
         }}
       />
+      {managedMoment ? (
+        <ParticipantsModal momentId={managedMoment.id} title={managedMoment.title}
+          capacity={managedMoment.max_participants} count={managedMoment.participant_count}
+          canRemove={['open', 'full', 'started'].includes(managedMoment.status) && new Date(managedMoment.ends_at).getTime() > Date.now()}
+          onClose={() => setManagingId(null)} onChanged={load} />
+      ) : null}
       <Modal visible={editing !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!pendingId) setEditing(null); }}>
         <ScrollView style={styles.editor} contentContainerStyle={styles.editorContent} keyboardShouldPersistTaps="handled">
           <Text style={styles.title}>Modifier le Moment</Text>
@@ -260,7 +284,7 @@ export default function FeedScreen() {
               </Pressable>
             ))}
           </View>
-          <Text style={styles.editorLabel}>Nombre maximum de participants</Text>
+          <Text style={styles.editorLabel}>Nombre maximum d’invités (hors organisateur)</Text>
           <TextInput value={editCapacity} onChangeText={setEditCapacity} keyboardType="number-pad" maxLength={2} style={styles.editorInput} />
           <Pressable disabled={pendingId !== null} onPress={saveEdit} style={[styles.join, styles.editorSave, pendingId !== null && styles.joinDisabled]}>
             <Text style={styles.joinText}>{pendingId !== null ? 'Enregistrement…' : 'Enregistrer'}</Text>

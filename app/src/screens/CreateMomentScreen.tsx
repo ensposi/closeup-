@@ -180,7 +180,7 @@ export default function CreateMomentScreen() {
       <Text style={styles.label}>Description</Text>
       <TextInput placeholder="Ambiance, lieu, ce que tu veux faire…" value={description} onChangeText={setDescription} style={[styles.input, styles.textarea]} multiline maxLength={300} editable={!saving} />
 
-      <Text style={styles.label}>Nombre maximum</Text>
+      <Text style={styles.label}>Nombre maximum d’invités (hors organisateur)</Text>
       <TextInput value={maxParticipants} onChangeText={setMaxParticipants} keyboardType="number-pad" style={styles.input} maxLength={2} editable={!saving} />
 
       <Text style={styles.label}>Adresse du rendez-vous</Text>
