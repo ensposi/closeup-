@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
+import MapView, { Marker, LatLng } from 'react-native-maps';
 import { supabase } from '../lib/supabase';
+
+const PARIS = { latitude: 48.8566, longitude: 2.3522, latitudeDelta: 0.12, longitudeDelta: 0.12 };
 
 const CATEGORIES = [
   { value: 'coffee', label: '☕ Café' },
@@ -18,17 +21,30 @@ export default function CreateMomentScreen() {
   const [category, setCategory] = useState('coffee');
   const [maxParticipants, setMaxParticipants] = useState('6');
   const [saving, setSaving] = useState(false);
+  const [meetingPlace, setMeetingPlace] = useState('');
+  const [venuePoint, setVenuePoint] = useState<LatLng | null>(null);
+  const [draftPoint, setDraftPoint] = useState<LatLng | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
+  const mapRef = useRef<MapView>(null);
+
+  async function centerMap() {
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (permission.status !== 'granted') return;
+      const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      // Only center the map; do not select or upload device coordinates.
+      mapRef.current?.animateToRegion({ latitude: coords.latitude, longitude: coords.longitude, latitudeDelta: 0.08, longitudeDelta: 0.08 });
+    } catch (error: any) {
+      Alert.alert('Localisation indisponible', error?.message ?? 'Tu peux déplacer la carte manuellement.');
+    }
+  }
 
   async function createMoment() {
-    if (!title.trim()) return;
+    if (!title.trim() || meetingPlace.trim().length < 3 || !venuePoint) return;
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('Session expirée.');
-
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (permission.status !== 'granted') throw new Error('La localisation est nécessaire pour placer ton Moment.');
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
 
       const starts = new Date(Date.now() + 60 * 60 * 1000);
       const ends = new Date(Date.now() + 3 * 60 * 60 * 1000);
@@ -40,13 +56,14 @@ export default function CreateMomentScreen() {
         starts_at: starts.toISOString(),
         ends_at: ends.toISOString(),
         max_participants: Math.min(20, Math.max(2, Number(maxParticipants) || 6)),
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-        location: `POINT(${position.coords.longitude} ${position.coords.latitude})`,
+        meeting_place: meetingPlace.trim(),
+        latitude: venuePoint.latitude,
+        longitude: venuePoint.longitude,
+        location: `POINT(${venuePoint.longitude} ${venuePoint.latitude})`,
         status: 'open',
       });
       if (error) throw error;
-      setTitle(''); setDescription('');
+      setTitle(''); setDescription(''); setMeetingPlace(''); setVenuePoint(null);
       Alert.alert('Moment publié', 'Il est maintenant visible autour de toi.');
     } catch (error: any) {
       Alert.alert('Impossible de publier', error?.message ?? 'Une erreur est survenue.');
@@ -79,9 +96,32 @@ export default function CreateMomentScreen() {
       <Text style={styles.label}>Nombre maximum</Text>
       <TextInput value={maxParticipants} onChangeText={setMaxParticipants} keyboardType="number-pad" style={styles.input} maxLength={2} />
 
-      <View style={styles.info}><Text style={styles.infoTitle}>📍 Position actuelle</Text><Text style={styles.infoText}>CloseUp utilisera ta position pour placer le Moment sur la carte.</Text></View>
+      <Text style={styles.label}>Lieu public de rendez-vous</Text>
+      <TextInput value={meetingPlace} onChangeText={setMeetingPlace} placeholder="Nom du café, parc, musée…" maxLength={100} style={styles.input} />
+      <Pressable style={styles.info} onPress={() => { setDraftPoint(venuePoint); setMapOpen(true); }}>
+        <Text style={styles.infoTitle}>{venuePoint ? '✓ Lieu sélectionné — modifier' : '📍 Choisir un lieu sur la carte'}</Text>
+        <Text style={styles.infoText}>Choisis un lieu public, jamais ton domicile. Seul le point choisi sera publié.</Text>
+      </Pressable>
+      <Modal visible={mapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setMapOpen(false)}>
+        <View style={styles.mapSheet}>
+          <View style={styles.mapControls}>
+            <Text style={styles.infoTitle}>Choisir le rendez-vous</Text>
+            <Text style={styles.infoText}>Appuie sur un lieu public sur la carte.</Text>
+            <Pressable onPress={centerMap} style={styles.mapAction}><Text style={styles.infoTitle}>Centrer sur ma zone</Text></Pressable>
+          </View>
+          <MapView ref={mapRef} style={styles.map} initialRegion={draftPoint ? { ...draftPoint, latitudeDelta: 0.06, longitudeDelta: 0.06 } : PARIS} onPress={(event) => setDraftPoint(event.nativeEvent.coordinate)}>
+            {draftPoint ? <Marker coordinate={draftPoint} title="Lieu choisi" /> : null}
+          </MapView>
+          <View style={styles.mapControls}>
+            <Pressable disabled={!draftPoint} onPress={() => { setVenuePoint(draftPoint); setMapOpen(false); }} style={[styles.publish, !draftPoint && styles.disabled]}>
+              <Text style={styles.publishText}>Confirmer le lieu</Text>
+            </Pressable>
+            <Pressable onPress={() => setMapOpen(false)} style={styles.mapAction}><Text style={styles.infoTitle}>Retour</Text></Pressable>
+          </View>
+        </View>
+      </Modal>
 
-      <Pressable disabled={saving || !title.trim()} onPress={createMoment} style={[styles.publish, (saving || !title.trim()) && styles.disabled]}>
+      <Pressable disabled={saving || !title.trim() || meetingPlace.trim().length < 3 || !venuePoint} onPress={createMoment} style={[styles.publish, (saving || !title.trim() || meetingPlace.trim().length < 3 || !venuePoint) && styles.disabled]}>
         {saving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.publishText}>Publier le Moment</Text>}
       </Pressable>
     </ScrollView>
@@ -105,6 +145,10 @@ const styles = StyleSheet.create({
   info: { backgroundColor: '#ECECE7', borderRadius: 15, padding: 14, marginTop: 18 },
   infoTitle: { fontWeight: '800' },
   infoText: { color: '#666', lineHeight: 18, marginTop: 4 },
+  mapSheet: { flex: 1, backgroundColor: '#F7F7F5' },
+  map: { flex: 1 },
+  mapControls: { padding: 16 },
+  mapAction: { padding: 12, marginTop: 8, alignItems: 'center', borderWidth: 1, borderColor: '#DDD', borderRadius: 12 },
   publish: { backgroundColor: '#111', borderRadius: 16, alignItems: 'center', padding: 16, marginTop: 22 },
   disabled: { opacity: 0.45 },
   publishText: { color: '#FFF', fontWeight: '800', fontSize: 16 },
