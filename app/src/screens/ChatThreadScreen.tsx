@@ -79,23 +79,6 @@ export default function ChatThreadScreen() {
     ]);
   }
 
-  return () => { alive = false; if (channel) supabase.removeChannel(channel); };
-  }, [params.roomId]);
-
-  async function send() {
-    const text = body.trim();
-    if (!userId || !text || sending) return;
-    setSending(true);
-    const { error } = await supabase.from('messages').insert({ room_id: params.roomId, sender_id: userId, body: text });
-    if (!error) setBody('');
-    setSending(false);
-  }
-
-  function onChangeText(value: string) {
-    setBody(value);
-    supabase.channel(`chat:${params.roomId}`).send({ type: 'broadcast', event: 'typing', payload: { userId, typing: value.length > 0 } });
-  }
-
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
       <View style={styles.header}><Text style={styles.title}>Discussion</Text><Text style={styles.live}>Conversation du Moment</Text></View>
