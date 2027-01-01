@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { format } from 'date-fns';
+import { format, formatDistanceToNow } from 'date-fns';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { getLocalReadAt } from '../lib/notificationReads';
 import { fr } from 'date-fns/locale';
 import { supabase } from '../lib/supabase';
 import ParticipantsModal from './ParticipantsModal';
@@ -34,6 +36,102 @@ type Moment = {
   longitude: number;
 };
 
+type HomeNotification = {
+  id: string;
+  title: string;
+  detail: string;
+  date: string;
+  unread: boolean;
+  kind: 'message' | 'reminder';
+  roomId?: string;
+};
+
+function BellIcon() {
+  return (
+    <View style={styles.bellIcon}>
+      <View style={styles.bellTop} />
+      <View style={styles.bellBody} />
+      <View style={styles.bellRim} />
+      <View style={styles.bellClapper} />
+    </View>
+  );
+}
+
+function useHomeNotifications(uid: string | null) {
+  const [items, setItems] = useState<HomeNotification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const revision = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const current = ++revision.current;
+    if (!uid) { setItems([]); setLoading(false); return; }
+    try {
+      const [members, rooms, participants] = await Promise.all([
+        supabase.from('chat_room_members').select('room_id,joined_at,last_read_at').eq('user_id', uid),
+        supabase.from('chat_rooms').select('id,name'),
+        supabase.from('moment_participants').select('moment_id').eq('user_id', uid),
+      ]);
+      if (members.error || rooms.error || participants.error) throw new Error('Notification data unavailable');
+      const roomNames = new Map<string, string | null>((rooms.data ?? []).map(room => [room.id, room.name]));
+      const notifications = await Promise.all((members.data ?? []).filter(member => roomNames.has(member.room_id)).map(async (member): Promise<HomeNotification | null> => {
+        const { data, error } = await supabase.from('messages').select('id,created_at')
+          .eq('room_id', member.room_id).neq('sender_id', uid)
+          .gte('created_at', member.joined_at ?? '1970-01-01T00:00:00Z').order('created_at', { ascending: false }).limit(1);
+        if (error) throw error;
+        const message = data?.[0];
+        if (!message) return null;
+        const localReadAt = await getLocalReadAt(uid, member.room_id);
+        const readAt = Math.max(Date.parse(member.last_read_at ?? '') || 0, Date.parse(localReadAt ?? '') || 0);
+        const unread = Date.parse(message.created_at) > readAt;
+        return {
+          id: message.id, title: unread ? 'Nouveau message' : 'Dernier message', detail: roomNames.get(member.room_id) || 'Discussion CloseUp',
+          date: message.created_at, unread,
+          kind: 'message' as const, roomId: member.room_id,
+        };
+      }));
+      const result: HomeNotification[] = notifications.filter((item): item is HomeNotification => item !== null)
+        .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      const ids = (participants.data ?? []).map(row => row.moment_id);
+      if (ids.length) {
+        const now = new Date();
+        const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        const { data, error } = await supabase.from('moments').select('id,title,starts_at').in('id', ids)
+          .in('status', ['open', 'full']).gt('starts_at', now.toISOString()).lte('starts_at', tomorrow.toISOString())
+          .order('starts_at', { ascending: true });
+        if (error) throw error;
+        for (const moment of data ?? []) result.push({
+          id: `reminder:${moment.id}`, title: 'Ton Moment approche', detail: moment.title,
+          date: moment.starts_at, unread: false, kind: 'reminder',
+        });
+      }
+      if (current === revision.current) { setItems(result); setFailed(false); }
+    } catch {
+      if (current === revision.current) { setItems([]); setFailed(true); }
+    } finally {
+      if (current === revision.current) setLoading(false);
+    }
+  }, [uid]);
+
+  useFocusEffect(useCallback(() => {
+    setItems([]);
+    setLoading(true);
+    setFailed(false);
+    void refresh();
+    if (!uid) return;
+    const channel = supabase.channel(`home-notifications:${uid}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_room_members', filter: `user_id=eq.${uid}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'moment_participants', filter: `user_id=eq.${uid}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'moments' }, () => void refresh())
+      .subscribe(status => { if (status === 'SUBSCRIBED') void refresh(); });
+    const timer = setInterval(() => void refresh(), 60_000);
+    return () => { ++revision.current; clearInterval(timer); void supabase.removeChannel(channel); };
+  }, [uid, refresh]));
+
+  return { items, loading, failed, refresh };
+}
+
 export default function FeedScreen() {
   const navigation = useNavigation<any>();
   const [moments, setMoments] = useState<Moment[]>([]);
@@ -41,6 +139,10 @@ export default function FeedScreen() {
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [managingId, setManagingId] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const { items: notifications, loading: notificationsLoading, failed: notificationsFailed, refresh: refreshNotifications } = useHomeNotifications(currentUserId);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const unreadCount = notifications.filter(item => item.unread).length;
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Moment | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -189,7 +291,18 @@ export default function FeedScreen() {
     <>
       <View style={styles.hero}>
         <View>
-          <Text style={styles.kicker}>CLOSEUP</Text>
+          <View style={styles.heroTop}>
+            <Text style={styles.kicker}>CLOSEUP</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={unreadCount ? `Notifications, ${unreadCount} non lues` : 'Notifications'}
+              onPress={() => { setUnreadOnly(false); setNotificationsOpen(true); void refreshNotifications(); }}
+              style={styles.bellButton}
+            >
+              <BellIcon />
+              {unreadCount > 0 && <View style={styles.bellBadge} />}
+            </Pressable>
+          </View>
           <Text style={styles.title}>Des plans, pas des likes.</Text>
           <Text style={styles.subtitle}>Trouve des personnes autour de toi et rejoins un vrai Moment.</Text>
         </View>
@@ -208,12 +321,64 @@ export default function FeedScreen() {
       />
       <Text style={styles.sectionTitle}>Près de toi</Text>
     </>
-  ), [filter]);
+  ), [filter,unreadCount,refreshNotifications]);
 
   const managedMoment = moments.find((moment) => moment.id === managingId);
 
   return (
     <View style={styles.container}>
+      <Modal visible={notificationsOpen} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setNotificationsOpen(false)}>
+        <SafeAreaView style={styles.notificationPage}>
+          <View style={styles.notificationHeader}>
+            <Pressable onPress={() => setNotificationsOpen(false)} accessibilityRole="button" accessibilityLabel="Fermer les notifications" style={styles.closeButton}>
+              <Text style={styles.closeText}>‹</Text>
+            </Pressable>
+            <Text style={styles.notificationTitle}>Notifications</Text>
+          </View>
+          <View style={styles.notificationTabs}>
+            {[false, true].map(only => (
+              <Pressable key={String(only)} accessibilityRole="button" accessibilityState={{ selected: unreadOnly === only }}
+                onPress={() => setUnreadOnly(only)} style={[styles.notificationTab, unreadOnly === only && styles.notificationTabActive]}>
+                <Text style={[styles.notificationTabText, unreadOnly === only && styles.notificationTabTextActive]}>
+                  {only ? `Non lues${unreadCount ? ` (${unreadCount})` : ''}` : 'Toutes'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {notificationsLoading ? <ActivityIndicator style={{ marginTop: 32 }} /> : notificationsFailed ? (
+            <Pressable onPress={() => void refreshNotifications()} style={styles.notificationEmpty}>
+              <Text style={styles.notificationEmptyText}>Impossible de charger les notifications. Réessayer</Text>
+            </Pressable>
+          ) : (
+            <FlatList
+              data={unreadOnly ? notifications.filter(item => item.unread) : notifications}
+              keyExtractor={item => item.id}
+              contentContainerStyle={styles.notificationList}
+              refreshControl={<RefreshControl refreshing={notificationsLoading} onRefresh={() => void refreshNotifications()} />}
+              ListEmptyComponent={<View style={styles.notificationEmpty}><BellIcon /><Text style={styles.notificationEmptyText}>{unreadOnly ? 'Tu es à jour.' : 'Aucune notification pour le moment.'}</Text></View>}
+              renderItem={({ item }) => {
+                const row = <>
+                  <View style={[styles.notificationIcon, item.kind === 'reminder' && styles.reminderIcon]}>
+                    <Text style={styles.notificationIconText}>{item.kind === 'message' ? '✉' : '◷'}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.notificationRowTitle}>{item.title}</Text>
+                    <Text style={styles.notificationDetail} numberOfLines={2}>{item.detail}</Text>
+                    <Text style={styles.notificationTime}>{formatDistanceToNow(new Date(item.date), { addSuffix: true, locale: fr })}</Text>
+                  </View>
+                  {item.unread && <View style={styles.unreadDot} />}
+                </>;
+                return item.roomId ? (
+                  <Pressable accessibilityRole="button" style={styles.notificationRow} onPress={() => {
+                    setNotificationsOpen(false);
+                    navigation.navigate('ChatThread', { roomId: item.roomId });
+                  }}>{row}</Pressable>
+                ) : <View style={styles.notificationRow}>{row}</View>;
+              }}
+            />
+          )}
+        </SafeAreaView>
+      </Modal>
       {loading ? <ActivityIndicator style={styles.loader} /> : null}
       <FlatList
         data={moments}
@@ -303,6 +468,35 @@ const styles = StyleSheet.create({
   list: { paddingBottom: 32 },
   loader: { position: 'absolute', top: 12, alignSelf: 'center', zIndex: 3 },
   hero: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 12 },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  bellButton: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: '#E5E5E0', backgroundColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
+  bellIcon: { width: 24, height: 26, alignItems: 'center', justifyContent: 'center' },
+  bellBody: { position: 'absolute', top: 5, width: 16, height: 15, borderWidth: 1.8, borderColor: '#203D4B', borderTopLeftRadius: 9, borderTopRightRadius: 9, borderBottomWidth: 0 },
+  bellTop: { position: 'absolute', top: 2, width: 3, height: 4, borderRadius: 2, backgroundColor: '#203D4B' },
+  bellRim: { position: 'absolute', top: 19, width: 20, height: 2, borderRadius: 1, backgroundColor: '#203D4B' },
+  bellClapper: { position: 'absolute', top: 23, width: 5, height: 3, borderBottomLeftRadius: 3, borderBottomRightRadius: 3, backgroundColor: '#203D4B' },
+  bellBadge: { position: 'absolute', top: 2, right: 2, width: 11, height: 11, borderRadius: 6, backgroundColor: '#B9654E', borderColor: '#FFF', borderWidth: 2 },
+  notificationPage: { flex: 1, backgroundColor: '#FFF' },
+  notificationHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 18 },
+  closeButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F7F7F5' },
+  closeText: { color: '#203D4B', fontSize: 32, lineHeight: 34 },
+  notificationTitle: { fontSize: 28, fontWeight: '800', color: '#111' },
+  notificationTabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: '#ECECE8' },
+  notificationTab: { borderRadius: 20, borderWidth: 1, borderColor: '#E5E5E0', paddingHorizontal: 16, paddingVertical: 9 },
+  notificationTabActive: { backgroundColor: '#203D4B', borderColor: '#203D4B' },
+  notificationTabText: { color: '#666', fontWeight: '700' },
+  notificationTabTextActive: { color: '#FFF' },
+  notificationList: { paddingHorizontal: 20, paddingBottom: 20 },
+  notificationRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#ECECE8' },
+  notificationIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#E9EFF0', alignItems: 'center', justifyContent: 'center' },
+  reminderIcon: { backgroundColor: '#F5E9E3' },
+  notificationIconText: { fontSize: 22, color: '#203D4B' },
+  notificationRowTitle: { color: '#111', fontSize: 15, fontWeight: '800' },
+  notificationDetail: { color: '#666', marginTop: 4, lineHeight: 19 },
+  notificationTime: { color: '#777', fontSize: 12, marginTop: 5 },
+  unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#B9654E' },
+  notificationEmpty: { alignItems: 'center', gap: 12, paddingVertical: 44, paddingHorizontal: 24 },
+  notificationEmptyText: { color: '#777', textAlign: 'center', lineHeight: 20 },
   kicker: { fontSize: 12, fontWeight: '800', letterSpacing: 2, color: '#777' },
   title: { fontSize: 31, lineHeight: 36, fontWeight: '800', marginTop: 6, color: '#111' },
   subtitle: { color: '#666', fontSize: 15, lineHeight: 21, marginTop: 8, maxWidth: 340 },

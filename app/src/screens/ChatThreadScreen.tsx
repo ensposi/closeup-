@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
+import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { RouteProp, useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
+import { markLocalReadAt } from '../lib/notificationReads';
 import { supabase } from '../lib/supabase';
 
 type Params = { ChatThread: { roomId: string } };
@@ -9,6 +10,8 @@ type Message = { id: string; room_id: string; sender_id: string; body: string; c
 export default function ChatThreadScreen() {
   const { params } = useRoute<RouteProp<Params, 'ChatThread'>>();
   const navigation = useNavigation();
+  const focused = useIsFocused();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [access, setAccess] = useState<'loading' | 'allowed' | 'denied' | 'error'>('loading');
   const [messages, setMessages] = useState<Message[]>([]);
   const [body, setBody] = useState('');
@@ -55,6 +58,17 @@ export default function ChatThreadScreen() {
     const timer = setInterval(() => { if (alive) void loadMessages(); }, 10000);
     return () => { alive = false; clearInterval(timer); ++requestId.current; void supabase.removeChannel(channel); };
   }, [params.roomId, loadMessages]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => setAppActive(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!focused || !appActive || access !== 'allowed' || !userId) return;
+    const latest = messages[messages.length - 1];
+    if (latest) void markLocalReadAt(userId, params.roomId, latest.created_at);
+  }, [access, appActive, focused, messages, params.roomId, userId]);
 
   async function send() {
     const text = body.trim();
